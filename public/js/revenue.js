@@ -113,9 +113,17 @@
     if (!modal || !content) return;
 
     const historyUrl = content.dataset.historyUrl;
-    let hasLoadedHistory = false;
+    let historyRequestId = 0;
+    let historyAbort = null;
 
     async function loadHistory(url) {
+      const requestId = ++historyRequestId;
+      if (historyAbort) {
+        historyAbort.abort();
+      }
+      const controller = new AbortController();
+      historyAbort = controller;
+
       content.setAttribute('aria-busy', 'true');
       content.innerHTML = '<div class="revenue-history-loading" role="status">Loading revenue history...</div>';
 
@@ -125,16 +133,29 @@
             'Accept': 'text/html',
             'X-Requested-With': 'XMLHttpRequest',
           },
+          signal: controller.signal,
         });
+
+        if (requestId !== historyRequestId) {
+          return;
+        }
 
         if (!response.ok) {
           throw new Error('Unable to load revenue history.');
         }
 
-        content.innerHTML = await response.text();
+        const html = await response.text();
+        if (requestId !== historyRequestId) {
+          return;
+        }
+
+        content.innerHTML = html;
         content.removeAttribute('aria-busy');
-        hasLoadedHistory = true;
       } catch (error) {
+        if (error.name === 'AbortError' || requestId !== historyRequestId) {
+          return;
+        }
+
         console.error('loadHistory error:', error);
         content.innerHTML = `
           <div class="revenue-history-error">
@@ -146,9 +167,34 @@
     }
 
     modal.addEventListener('show.bs.modal', () => {
-      if (!hasLoadedHistory) {
-        loadHistory(historyUrl);
+      loadHistory(historyUrl);
+    });
+
+    function historyUrlFrom(form) {
+      const url = new URL(form.action, window.location.href);
+      url.search = new URLSearchParams(new FormData(form)).toString();
+      url.searchParams.set('modal', '1');
+      return url.toString();
+    }
+
+    content.addEventListener('change', event => {
+      const field = event.target;
+      if (!(field instanceof HTMLSelectElement || field instanceof HTMLInputElement)) {
+        return;
       }
+      if (!field.matches('[data-auto-submit]')) {
+        return;
+      }
+
+      const form = field.form && field.form.classList.contains('sales-history-filters')
+        ? field.form
+        : event.target.closest('.sales-history-filters');
+      if (!form) {
+        return;
+      }
+
+      event.stopPropagation();
+      loadHistory(historyUrlFrom(form));
     });
 
     content.addEventListener('submit', event => {
@@ -156,11 +202,8 @@
       if (!form) return;
 
       event.preventDefault();
-
-      const url = new URL(form.action, window.location.href);
-      url.search = new URLSearchParams(new FormData(form)).toString();
-      url.searchParams.set('modal', '1');
-      loadHistory(url.toString());
+      event.stopPropagation();
+      loadHistory(historyUrlFrom(form));
     });
 
     content.addEventListener('click', event => {
@@ -168,6 +211,7 @@
       if (!link) return;
 
       event.preventDefault();
+      event.stopPropagation();
       loadHistory(link.href);
     });
   }

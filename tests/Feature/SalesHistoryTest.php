@@ -128,6 +128,59 @@ class SalesHistoryTest extends TestCase
             ->assertSee('Showing 1–1 of 1');
     }
 
+    public function test_modal_history_is_a_fragment_without_app_layout(): void
+    {
+        $owner = User::factory()->create(['role' => 'owner']);
+        $this->seedSales();
+
+        $html = $this->actingAs($owner)
+            ->get(route('owner.sales.history', ['modal' => 1, 'range' => 'today', 'status' => 'Paid']))
+            ->assertOk()
+            ->assertSee('sales-history-filters', false)
+            ->assertSee('name="modal"', false)
+            ->assertSee('value="1"', false)
+            ->assertSee('data-auto-submit', false)
+            ->assertSee('North Store')
+            ->assertDontSee('data-page-body', false)
+            ->assertDontSee('NB Farm', false)
+            ->assertDontSee('<nav', false)
+            ->getContent();
+
+        $this->assertStringContainsString('modal=1', $html);
+        $this->assertStringContainsString('range', $html);
+        $this->assertStringContainsString('status', $html);
+    }
+
+    public function test_modal_pagination_keeps_the_fragment_query(): void
+    {
+        $owner = User::factory()->create(['role' => 'owner']);
+
+        foreach (range(1, 6) as $index) {
+            Transaction::query()->create($this->sale('Store '.$index, '2026-10-08', 10));
+        }
+
+        $this->actingAs($owner)
+            ->get(route('owner.sales.history', ['modal' => 1, 'range' => 'today', 'page' => 1]))
+            ->assertOk()
+            ->assertSee('sales-history-pagination', false)
+            ->assertSee('modal=1', false)
+            ->assertDontSee('data-page-body', false);
+    }
+
+    public function test_full_page_history_is_not_a_modal_fragment(): void
+    {
+        $manager = User::factory()->create(['role' => 'manager']);
+        $this->seedSales();
+
+        $this->actingAs($manager)
+            ->get(route('manager.sales.history', ['range' => 'today']))
+            ->assertOk()
+            ->assertSee('Revenue History')
+            ->assertSee('data-page-body', false)
+            ->assertDontSee('name="modal"', false)
+            ->assertDontSee('id="revenueHistoryModal"', false);
+    }
+
     public function test_sales_page_links_to_revenue_history(): void
     {
         $owner = User::factory()->create(['role' => 'owner']);
@@ -138,6 +191,10 @@ class SalesHistoryTest extends TestCase
         $salesPage->assertOk();
         $salesPage->assertSee('Sales');
         $salesPage->assertSee('Revenue History');
+        $salesPage->assertSee('js/revenue.js', false);
+        $salesPage->assertSee('id="revenueHistoryModal"', false);
+        $salesPage->assertSee('id="revenueHistoryContent"', false);
+        $salesPage->assertSee(route('owner.sales.history', ['modal' => 1]), false);
         $salesPage->assertSee(route('owner.sales.history'), false);
     }
 

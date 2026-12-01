@@ -9,6 +9,9 @@
 @endphp
 
 <form method="GET" action="{{ $historyRoute }}" class="sales-history-filters">
+    @if($isModal)
+        <input type="hidden" name="modal" value="1">
+    @endif
     <label class="sales-history-field sales-history-range-field">
         <span>Date</span>
         <select name="range" data-auto-submit aria-label="Sales date filter">

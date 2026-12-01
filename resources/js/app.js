@@ -162,6 +162,19 @@ document.addEventListener('DOMContentLoaded', () => {
         return form.matches('[data-egg-summary-form]') || Boolean(form.closest('[data-egg-summary-form]'));
     }
 
+    function isModalFragmentForm(form) {
+        if (form.closest('#revenueHistoryModal, .revenue-history-modal')) {
+            return true;
+        }
+
+        try {
+            const action = new URL(form.getAttribute('action') || '', window.location.origin);
+            return action.searchParams.get('modal') === '1';
+        } catch (error) {
+            return false;
+        }
+    }
+
     function buildGetUrl(form) {
         const url = new URL(form.getAttribute('action') || window.location.pathname, window.location.origin);
         const current = new URL(window.location.href);
@@ -288,7 +301,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!field.matches('[data-auto-submit]') || !field.form || suppressAutoSubmit) {
             return;
         }
-        if (isEggSummaryForm(field.form) || !isGetForm(field.form)) {
+        if (isEggSummaryForm(field.form) || isModalFragmentForm(field.form) || !isGetForm(field.form)) {
             return;
         }
         ajaxNavigate(field.form);
@@ -304,7 +317,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!(form instanceof HTMLFormElement) || event.defaultPrevented) {
             return;
         }
-        if (!isGetForm(form) || isEggSummaryForm(form) || !form.querySelector('[data-auto-submit]')) {
+        if (!isGetForm(form) || isEggSummaryForm(form) || isModalFragmentForm(form) || !form.querySelector('[data-auto-submit]')) {
             return;
         }
 
