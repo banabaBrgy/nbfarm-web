@@ -52,7 +52,7 @@
                     <input
                         type="file"
                         id="qrFileInput"
-                        accept="image/*"
+                        accept="image/*,image/svg+xml,.svg"
                         hidden>
                 </div>
                 <div id="qrFileReader" class="qr-file-reader" aria-hidden="true"></div>

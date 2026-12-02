@@ -14,11 +14,14 @@
     $selectedBatch = (int) old('batch_id', $batchId);
     $selectedSize = old('egg_size', $eggSize);
     $selectedTrays = old('trays', $trays);
-    $selectedCopies = (int) old('copies', $copies ?? 1);
     $trayCount = is_numeric($selectedTrays) ? (int) $selectedTrays : 0;
     $quantityLabel = $trayCount > 0
         ? number_format($trayCount * $eggsPerTray).' eggs'
         : '';
+    $previewRecord = $parent
+        ?? ($record && (string) $record->egg_size === (string) $selectedSize ? $record : null);
+    $childTotal = (int) ($sizeCounts[$selectedSize] ?? 0);
+    $hasTrayQrs = $parent && $children->isNotEmpty();
 @endphp
 
 <div class="batch-qr-page">
@@ -31,7 +34,7 @@
         <span class="batch-qr-mark" aria-hidden="true"><i class="fas fa-qrcode"></i></span>
         <div>
             <h1>Batch QR Code</h1>
-            <p>One QR per size per batch. Print copies and scan the same code on every matching stack.</p>
+            <p>Batch = one QR per batch | Trays per batch = QR per tray (linked to the batch)</p>
         </div>
     </header>
 
@@ -49,39 +52,40 @@
             </header>
 
             <div class="batch-qr-preview-body">
-                @if($record)
+                @if($previewRecord)
                     <div class="batch-qr-image">
-                        {!! QrCode::size(480)->margin(1)->generate($record->qr_code) !!}
+                        {!! QrCode::size(360)->margin(1)->generate($previewRecord->qr_code) !!}
                     </div>
+                    <p class="batch-qr-parent-title">QR for Entire Batch</p>
+                    <p class="batch-qr-parent-code">{{ $previewRecord->qr_code }}</p>
                 @else
                     <div class="batch-qr-placeholder">
                         <span class="batch-qr-scan" aria-hidden="true"></span>
                         <i class="fas fa-qrcode" aria-hidden="true"></i>
-                        <span>QR code</span>
                     </div>
+                    <p class="batch-qr-parent-title">QR for Entire Batch</p>
                 @endif
 
                 <div class="batch-qr-copies">
-                    <label for="print_copies">Print copies</label>
+                    <span>Print copies</span>
                     <input
-                        id="print_copies"
+                        id="printCopies"
                         type="number"
-                        inputmode="numeric"
                         min="1"
                         max="50"
-                        step="1"
-                        value="{{ $selectedCopies }}"
-                        @disabled(! $record)>
+                        value="1"
+                        {{ $previewRecord ? '' : 'disabled' }}
+                        aria-label="Print copies">
                 </div>
 
                 <div class="batch-qr-actions">
-                    @if($record)
-                        <a href="{{ route($role.'.qr.download', $record) }}" class="batch-qr-btn batch-qr-btn-ghost">
+                    @if($previewRecord)
+                        <a href="{{ route($role.'.qr.download', $previewRecord) }}" class="batch-qr-btn batch-qr-btn-ghost">
                             <i class="fas fa-download"></i>
                             Download QR
                         </a>
                         <a
-                            href="{{ route($role.'.qr.label', ['record' => $record, 'print' => 1, 'copies' => $selectedCopies]) }}"
+                            href="{{ route($role.'.qr.label', ['record' => $previewRecord, 'print' => 1, 'copies' => 1]) }}"
                             class="batch-qr-btn batch-qr-btn-solid"
                             id="printLabelLink"
                             target="_blank"
@@ -100,6 +104,19 @@
                         </button>
                     @endif
                 </div>
+
+                <div class="batch-qr-preview-foot">
+                    <span class="batch-qr-tray-count">
+                        <i class="fas fa-layer-group" aria-hidden="true"></i>
+                        Trays: {{ $childTotal > 0 ? number_format($childTotal) : number_format(max(0, $trayCount)) }}
+                    </span>
+                    @if($hasTrayQrs)
+                        <button type="button" class="batch-qr-view-trays" id="openTrayQrModal">
+                            <i class="fas fa-qrcode" aria-hidden="true"></i>
+                            View Tray QRs
+                        </button>
+                    @endif
+                </div>
             </div>
         </section>
 
@@ -108,7 +125,8 @@
             action="{{ route($role.'.qr.generate') }}"
             class="batch-qr-form"
             id="batchQrForm"
-            data-eggs-per-tray="{{ $eggsPerTray }}">
+            data-eggs-per-tray="{{ $eggsPerTray }}"
+            data-preview-url="{{ route($role.'.qr.create') }}">
             @csrf
 
             <header class="batch-qr-form-head">
@@ -164,9 +182,10 @@
                 @enderror
 
                 <div class="batch-qr-field">
-                    <label for="quantity">Eggs</label>
+                    <label for="quantity" id="totalEggsLabel">Eggs</label>
                     <input
                         id="quantity"
+                        class="batch-qr-total-eggs"
                         type="text"
                         value="{{ $quantityLabel }}"
                         placeholder="0 eggs"
@@ -182,6 +201,83 @@
         </form>
     </div>
 </div>
+
+@if($hasTrayQrs)
+<div class="tray-qr-overlay" id="trayQrModal" hidden>
+    <div class="tray-qr-modal" role="dialog" aria-modal="true" aria-labelledby="trayQrTitle">
+        <header class="tray-qr-modal-head">
+            <span>
+                <i class="fas fa-qrcode" aria-hidden="true"></i>
+                <span id="trayQrTitle">Tray QR Codes</span>
+            </span>
+            <div class="tray-qr-modal-actions">
+                <a href="{{ route($role.'.qr.trays.download', ['record' => $parent, 'egg_size' => $selectedSize]) }}" class="batch-qr-btn batch-qr-btn-ghost">
+                    <i class="fas fa-download"></i>
+                    Download All
+                </a>
+                <a
+                    href="{{ route($role.'.qr.label', ['record' => $parent, 'family' => 1, 'egg_size' => $selectedSize, 'print' => 1, 'trays' => 1]) }}"
+                    class="batch-qr-btn batch-qr-btn-solid"
+                    target="_blank"
+                    rel="noopener">
+                    <i class="fas fa-print"></i>
+                    Print All
+                </a>
+                <button type="button" class="tray-qr-close" id="closeTrayQrModal" aria-label="Close">
+                    <i class="fas fa-times"></i>
+                </button>
+            </div>
+        </header>
+        <div class="tray-qr-table-wrap">
+            <table class="tray-qr-table">
+                <thead>
+                    <tr>
+                        <th>#</th>
+                        <th>QR Code</th>
+                        <th>Size</th>
+                        <th>Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach($children as $index => $child)
+                        <tr>
+                            <td>{{ $index + 1 }}</td>
+                            <td>
+                                <div class="tray-qr-thumb" title="{{ $child->qr_code }}">
+                                    {!! QrCode::size(56)->margin(1)->generate($child->qr_code) !!}
+                                    <span class="tray-qr-code">{{ $child->qr_code }}</span>
+                                </div>
+                            </td>
+                            <td>
+                                <span class="tray-qr-size">
+                                    <i class="fas fa-egg" aria-hidden="true"></i>
+                                    <span>{{ $child->egg_size }}</span>
+                                </span>
+                            </td>
+                            <td>
+                                <div class="tray-qr-row-actions">
+                                    <a href="{{ route($role.'.qr.download', $child) }}" class="batch-qr-btn batch-qr-btn-ghost">
+                                        <i class="fas fa-download"></i>
+                                        Download
+                                    </a>
+                                    <a
+                                        href="{{ route($role.'.qr.label', ['record' => $child, 'print' => 1, 'copies' => 1]) }}"
+                                        class="batch-qr-btn batch-qr-btn-solid"
+                                        target="_blank"
+                                        rel="noopener">
+                                        <i class="fas fa-print"></i>
+                                        Print
+                                    </a>
+                                </div>
+                            </td>
+                        </tr>
+                    @endforeach
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+@endif
 @endsection
 
 @push('scripts')
@@ -190,33 +286,7 @@ document.addEventListener('DOMContentLoaded', function () {
     var form = document.getElementById('batchQrForm');
     var trays = document.getElementById('trays');
     var quantity = document.getElementById('quantity');
-    var copies = document.getElementById('print_copies');
-    var printLink = document.getElementById('printLabelLink');
-
-    if (copies && printLink) {
-        var syncCopies = function () {
-            var count = parseInt(copies.value, 10);
-
-            if (!Number.isFinite(count) || count < 1) {
-                count = 1;
-            }
-
-            if (count > 50) {
-                count = 50;
-            }
-
-            copies.value = String(count);
-
-            var url = new URL(printLink.href);
-            url.searchParams.set('copies', String(count));
-            url.searchParams.set('print', '1');
-            printLink.href = url.toString();
-        };
-
-        copies.addEventListener('change', syncCopies);
-        copies.addEventListener('input', syncCopies);
-        syncCopies();
-    }
+    var sizeSelect = document.getElementById('egg_size');
 
     if (!form || !trays || !quantity) {
         return;
@@ -237,6 +307,36 @@ document.addEventListener('DOMContentLoaded', function () {
 
     trays.addEventListener('input', refresh);
     refresh();
+
+    var previewUrl = form.getAttribute('data-preview-url');
+    var loadPreview = function () {
+        if (!previewUrl) {
+            return;
+        }
+
+        var params = new URLSearchParams();
+        var batchSelect = document.getElementById('batch_id');
+
+        if (batchSelect && batchSelect.value) {
+            params.set('batch_id', batchSelect.value);
+        }
+
+        if (sizeSelect && sizeSelect.value) {
+            params.set('egg_size', sizeSelect.value);
+        }
+
+        window.location.href = previewUrl + '?' + params.toString();
+    };
+
+    if (sizeSelect) {
+        sizeSelect.addEventListener('change', loadPreview);
+    }
+
+    var batchSelect = document.getElementById('batch_id');
+
+    if (batchSelect) {
+        batchSelect.addEventListener('change', loadPreview);
+    }
 
     form.addEventListener('submit', function () {
         var button = form.querySelector('button[type="submit"]');
@@ -487,6 +587,63 @@ document.addEventListener('DOMContentLoaded', function () {
             closeAllSelects();
         }
     });
+
+    var copiesInput = document.getElementById('printCopies');
+    var printLink = document.getElementById('printLabelLink');
+
+    if (copiesInput && printLink) {
+        copiesInput.addEventListener('input', function () {
+            var copies = parseInt(copiesInput.value, 10);
+            if (!Number.isFinite(copies) || copies < 1) {
+                copies = 1;
+            }
+            if (copies > 50) {
+                copies = 50;
+            }
+            var url = new URL(printLink.href, window.location.origin);
+            url.searchParams.set('copies', String(copies));
+            printLink.href = url.toString();
+        });
+    }
+
+    var trayModal = document.getElementById('trayQrModal');
+    var openTrayBtn = document.getElementById('openTrayQrModal');
+    var closeTrayBtn = document.getElementById('closeTrayQrModal');
+    if (trayModal) {
+        document.body.appendChild(trayModal);
+    }
+    var setTrayModal = function (open) {
+        if (!trayModal) {
+            return;
+        }
+        trayModal.hidden = !open;
+        document.body.classList.toggle('tray-qr-open', open);
+    };
+
+    if (openTrayBtn) {
+        openTrayBtn.addEventListener('click', function () {
+            setTrayModal(true);
+        });
+    }
+
+    if (closeTrayBtn) {
+        closeTrayBtn.addEventListener('click', function () {
+            setTrayModal(false);
+        });
+    }
+
+    if (trayModal) {
+        trayModal.addEventListener('click', function (event) {
+            if (event.target === trayModal) {
+                setTrayModal(false);
+            }
+        });
+        document.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape' && !trayModal.hidden) {
+                setTrayModal(false);
+            }
+        });
+    }
 });
 </script>
 @endpush

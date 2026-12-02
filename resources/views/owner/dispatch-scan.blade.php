@@ -30,7 +30,7 @@
             </span>
             <div>
                 <h2>Scan for Dispatch</h2>
-                <p>Scan a size QR, enter trays, then attach them to a Pending customer order. Stock deducts on scan. Full orders become On Transit.</p>
+                <p>Scan a batch QR for the remaining trays of that size (batch, size, trays, eggs). Scan a tray QR to load 1 tray. Stock deducts on scan.</p>
             </div>
         </div>
         <a href="{{ $dispatchUrl }}" class="dispatch-scan-back">
@@ -81,11 +81,11 @@
                     <i class="fas fa-image" aria-hidden="true"></i>
                     Upload QR
                 </button>
-                <input type="file" id="qrFileInput" accept="image/*" hidden>
+                <input type="file" id="qrFileInput" accept="image/*,image/svg+xml,.svg" hidden>
             </div>
             <p class="dispatch-scan-hint">
                 <i class="fas fa-circle-info" aria-hidden="true"></i>
-                <span>One reusable QR per size. After scanning, enter how many trays to load onto the selected Pending order.</span>
+                <span>Batch QR = remaining trays of that size (not editable). Each tray QR is 1 tray of that size. Use tray QRs if the customer is not taking the full batch.</span>
             </p>
         </section>
 
@@ -116,11 +116,22 @@
                         <span>Batch</span>
                         <strong id="metaBatch">Not scanned</strong>
                     </div>
+                    <div class="dispatch-scan-meta-row">
+                        <i class="fas fa-cubes" aria-hidden="true"></i>
+                        <span>Trays</span>
+                        <strong id="metaTrays">Not scanned</strong>
+                    </div>
+                    <div class="dispatch-scan-meta-row">
+                        <i class="fas fa-egg" aria-hidden="true"></i>
+                        <span>Eggs</span>
+                        <strong id="metaEggs">Not scanned</strong>
+                    </div>
                 </div>
 
                 <label>
                     Trays to dispatch
                     <input type="number" id="trayInput" name="trays" min="1" max="999" value="1" required disabled>
+                    <small id="trayLockNote" class="dispatch-scan-lock-note" hidden>This batch QR is for the remaining trays of that size and cannot be edited.</small>
                 </label>
 
                 <label>
@@ -188,6 +199,7 @@
     const statusEl = document.getElementById('scanStatus');
     const applyMessage = document.getElementById('applyMessage');
     const trayInput = document.getElementById('trayInput');
+    const trayLockNote = document.getElementById('trayLockNote');
     const orderSelect = document.getElementById('orderSelect');
     const applyBtn = document.getElementById('applyScanBtn');
     const form = document.getElementById('dispatchScanForm');
@@ -263,6 +275,28 @@
         trayInput.disabled = !enabled;
         orderSelect.disabled = !enabled;
         applyBtn.disabled = !enabled;
+        if (!enabled) {
+            lockTrays(false, '');
+        }
+    };
+
+    const lockTrays = (locked, kind) => {
+        trayInput.readOnly = Boolean(locked);
+        trayInput.classList.toggle('is-locked', Boolean(locked));
+        if (!trayLockNote) {
+            return;
+        }
+
+        if (!locked) {
+            trayLockNote.hidden = true;
+            trayLockNote.textContent = '';
+            return;
+        }
+
+        trayLockNote.hidden = false;
+        trayLockNote.textContent = kind === 'parent'
+            ? 'This batch QR is for the remaining trays of that size and cannot be edited.'
+            : 'This tray QR’s tray count cannot be edited.';
     };
 
     const showQr = (qr) => {
@@ -270,8 +304,17 @@
         document.getElementById('metaCode').textContent = qr.qr_code;
         document.getElementById('metaSize').textContent = qr.size;
         document.getElementById('metaBatch').textContent = qr.batch_id ?? '—';
+        const traysEl = document.getElementById('metaTrays');
+        const eggsEl = document.getElementById('metaEggs');
+        if (traysEl) {
+            traysEl.textContent = Number(qr.trays_per_scan || 0).toLocaleString();
+        }
+        if (eggsEl) {
+            eggsEl.textContent = Number(qr.eggs || 0).toLocaleString();
+        }
         trayInput.value = Math.max(1, Number(qr.trays_per_scan || 1));
         enableForm(true);
+        lockTrays(Boolean(qr.locked), qr.kind || '');
         filterOrdersForSize(qr.size);
     };
 

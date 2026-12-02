@@ -4,12 +4,13 @@ namespace App\Http\Controllers;
 
 use App\Models\Production;
 use App\Models\QrRecord;
+use App\Models\QrTransaction;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
-use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Validation\Rule;
+use ZipArchive;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
 
 class QrRecordController extends Controller
@@ -34,15 +35,27 @@ class QrRecordController extends Controller
             ->pluck('production_id');
 
         $query = QrRecord::query()
-            ->sizeCodes()
+            ->overviewCodes()
             ->with(['transactions' => function ($relation) use ($todayProductionIds) {
                 $relation->whereIn('production_id', $todayProductionIds);
-            }])
-            ->whereIn('batch_id', QrRecord::BATCH_IDS)
-            ->whereIn('egg_size', array_keys(QrRecord::SIZE_PREFIXES));
+            }, 'children', 'familySizes'])
+            ->whereIn('batch_id', QrRecord::BATCH_IDS);
 
         if ($eggSize) {
-            $query->where('egg_size', $eggSize);
+            $query->where(function ($inner) use ($eggSize) {
+                $inner->where(function ($sizeCode) use ($eggSize) {
+                    $sizeCode->whereIn('qr_code', QrRecord::sizeCodeList())
+                        ->where('egg_size', $eggSize);
+                })->orWhere(function ($parent) use ($eggSize) {
+                    $parent->where('qr_kind', QrRecord::KIND_PARENT)
+                        ->whereHas('familySizes', fn ($sizes) => $sizes->where('egg_size', $eggSize));
+                });
+            });
+        } else {
+            $query->where(function ($inner) {
+                $inner->whereIn('egg_size', array_keys(QrRecord::SIZE_PREFIXES))
+                    ->orWhere('qr_kind', QrRecord::KIND_PARENT);
+            });
         }
 
         if ($batchId) {
@@ -52,17 +65,53 @@ class QrRecordController extends Controller
         // Retrieve and prepare all displayed QR records.
         $allRows = $query
             ->orderBy('batch_id')
+            ->orderByRaw("CASE qr_kind WHEN 'parent' THEN 0 ELSE 1 END")
             ->orderByRaw("CASE egg_size WHEN 'Small' THEN 1 WHEN 'Medium' THEN 2 WHEN 'Large' THEN 3 WHEN 'Extra Large' THEN 4 ELSE 5 END")
             ->orderBy('qr_code')
             ->get()
-            ->map(function (QrRecord $record) {
+            ->map(function (QrRecord $record) use ($eggSize, $todayProductionIds) {
                 $eggs = (int) $record->transactions->sum('total_eggs');
+                $displaySize = (string) $record->egg_size;
+
+                if ($record->isParent()) {
+                    $childIds = $record->children
+                        ->when($eggSize, fn ($children) => $children->where('egg_size', $eggSize))
+                        ->pluck('id');
+
+                    $sizeCodes = $record->familySizes
+                        ->when($eggSize, fn ($rows) => $rows->where('egg_size', $eggSize))
+                        ->map(fn ($row) => QrRecord::sizeCode((int) $record->batch_id, (string) $row->egg_size));
+
+                    $sizeIds = $sizeCodes->isNotEmpty()
+                        ? QrRecord::query()->whereIn('qr_code', $sizeCodes->all())->pluck('id')
+                        : collect();
+
+                    $relatedIds = $childIds->merge($sizeIds)->unique()->filter();
+
+                    if ($relatedIds->isNotEmpty()) {
+                        $eggs += (int) QrTransaction::query()
+                            ->whereIn('qr_record_id', $relatedIds)
+                            ->whereIn('production_id', $todayProductionIds)
+                            ->sum('total_eggs');
+                    }
+
+                    $childSizes = $record->children
+                        ->when($eggSize, fn ($children) => $children->where('egg_size', $eggSize))
+                        ->pluck('egg_size')
+                        ->unique()
+                        ->values();
+
+                    $displaySize = $eggSize
+                        ?: (string) $record->egg_size
+                        ?: ($childSizes->count() === 1 ? (string) $childSizes->first() : 'Mixed');
+                }
+
                 $perTray = max(1, (int) $record->eggs_per_tray);
 
                 return [
                     'qr_code' => (string) $record->qr_code,
                     'batch_id' => (int) $record->batch_id,
-                    'egg_size' => (string) $record->egg_size,
+                    'egg_size' => $displaySize,
                     'trays' => intdiv($eggs, $perTray),
                     'eggs' => $eggs,
                 ];
@@ -122,7 +171,18 @@ class QrRecordController extends Controller
         $query = QrRecord::printOrder();
 
         if ($eggSize) {
-            $query->where('egg_size', $eggSize);
+            $query->where(function ($inner) use ($eggSize) {
+                $inner->where(function ($child) use ($eggSize) {
+                    $child->where('qr_kind', QrRecord::KIND_CHILD)
+                        ->where('egg_size', $eggSize);
+                })->orWhere(function ($parent) use ($eggSize) {
+                    $parent->where('qr_kind', QrRecord::KIND_PARENT)
+                        ->where('egg_size', $eggSize);
+                })->orWhere(function ($sizeCode) use ($eggSize) {
+                    $sizeCode->where('egg_size', $eggSize)
+                        ->whereIn('qr_code', QrRecord::sizeCodeList());
+                });
+            });
         }
 
         if ($batchId) {
@@ -150,20 +210,58 @@ class QrRecordController extends Controller
         $this->ensureStaff();
 
         $record = $request->filled('record')
-            ? QrRecord::query()->find($request->integer('record'))
+            ? QrRecord::query()->with('parent', 'children')->find($request->integer('record'))
             : null;
 
-        $copies = max(1, min(50, $request->integer('copies', 1)));
+        $eggSize = $this->resolvedEggSize($request->input('egg_size'))
+            ?? ($record && $record->isChild() ? $record->egg_size : null)
+            ?? ($record && $record->isParent() ? $record->egg_size : null)
+            ?? 'Small';
+
+        $batchId = $record?->batch_id
+            ?? $this->resolvedBatchId($request->input('batch_id'))
+            ?? QrRecord::BATCH_IDS[0];
+
+        $sizeParents = QrRecord::query()
+            ->where('qr_kind', QrRecord::KIND_PARENT)
+            ->where('batch_id', $batchId)
+            ->get()
+            ->filter(fn (QrRecord $row) => ! QrRecord::isBatchParentCode((string) $row->qr_code))
+            ->keyBy('egg_size');
+
+        $parent = $sizeParents->get($eggSize);
+        if ($parent) {
+            $parent->loadMissing(['children', 'familySizes']);
+        }
+
+        $sizeCounts = [];
+        foreach (array_keys(QrRecord::SIZE_PREFIXES) as $size) {
+            $sizeCounts[$size] = (int) ($sizeParents->get($size)?->tray_count ?? 0);
+        }
+
+        $existingForSize = $sizeCounts[$eggSize] ?? 0;
+        $requestedTrays = is_numeric($request->input('trays')) ? (int) $request->input('trays') : null;
+        $trays = $requestedTrays ?? ($existingForSize > 0 ? $existingForSize : 10);
+
+        $children = $parent
+            ? $parent->children()
+                ->where('egg_size', $eggSize)
+                ->orderBy('qr_code')
+                ->get()
+            : collect();
 
         return view('qr.generate', [
             'batches' => QrRecord::BATCH_IDS,
             'sizes' => array_keys(QrRecord::SIZE_PREFIXES),
             'eggsPerTray' => Production::EGGS_PER_TRAY,
             'record' => $record,
-            'batchId' => $record?->batch_id ?? $this->resolvedBatchId($request->input('batch_id')) ?? QrRecord::BATCH_IDS[0],
-            'trays' => $record?->tray_count ?? (is_numeric($request->input('trays')) ? (int) $request->input('trays') : 10),
-            'eggSize' => $record?->egg_size ?? $this->resolvedEggSize($request->input('egg_size')) ?? 'Small',
-            'copies' => $copies,
+            'parent' => $parent,
+            'children' => $children,
+            'sizeCounts' => $sizeCounts,
+            'batchId' => $batchId,
+            'trays' => $trays,
+            'eggSize' => $eggSize,
+            'totalChildCount' => $parent ? $parent->children->count() : 0,
         ]);
     }
 
@@ -178,21 +276,38 @@ class QrRecordController extends Controller
         ]);
 
         $batchId = (int) $data['batch_id'];
-        $code = QrRecord::sizeCode($batchId, $data['egg_size']);
-        $existed = QrRecord::query()->where('qr_code', $code)->exists();
+        $trays = (int) $data['trays'];
+        $eggSize = $data['egg_size'];
+        $parentCode = QrRecord::parentCode($batchId, $eggSize);
+        $parentExisted = QrRecord::query()->where('qr_code', $parentCode)->exists();
+        $existingChildren = 0;
 
-        $record = QrRecord::issueSizeCode(
-            $batchId,
-            $data['egg_size'],
-            (int) $data['trays']
-        );
+        if ($parentExisted) {
+            $existingChildren = (int) QrRecord::query()
+                ->where('qr_code', $parentCode)
+                ->first()
+                ?->children()
+                ->where('egg_size', $eggSize)
+                ->count();
+        }
 
-        $message = $existed
-            ? 'Batch '.$batchId.' '.$data['egg_size'].' already uses '.$record->qr_code.'. Print copies for every '.$record->tray_count.'-tray stack.'
-            : 'QR code '.$record->qr_code.' is ready. Print copies and scan this same code on every matching stack.';
+        $parent = QrRecord::issueBatchFamily($batchId, $eggSize, $trays);
+        $childQrs = QrRecord::childQrCountForTrays($trays);
+        $created = max(0, $childQrs - $existingChildren);
+
+        if ($parentExisted && $created === 0) {
+            $message = 'Batch '.$batchId.' already has a batch QR ('.$trays.' '.$eggSize.' trays) and '.$childQrs.' tray QR'.($childQrs === 1 ? '' : 's').'. Tray QRs are for owner dispatch.';
+        } elseif ($parentExisted) {
+            $message = 'Updated Batch '.$batchId.' '.$eggSize.' to '.$trays.' trays ('.$childQrs.' tray QR'.($childQrs === 1 ? '' : 's').').';
+        } else {
+            $message = 'Batch QR '.$parent->qr_code.' is ready: '.$trays.' '.$eggSize.' trays and '.$childQrs.' tray QR'.($childQrs === 1 ? '' : 's').'.';
+        }
 
         return redirect()
-            ->route(User::routeRole().'.qr.create', ['record' => $record->id])
+            ->route(User::routeRole().'.qr.create', [
+                'record' => $parent->id,
+                'egg_size' => $eggSize,
+            ])
             ->with('success', $message);
     }
 
@@ -211,15 +326,72 @@ class QrRecordController extends Controller
         ]);
     }
 
+    public function downloadTrays(QrRecord $record, Request $request)
+    {
+        $this->ensureStaff();
+
+        $parent = $record->isParent() ? $record : $record->familyParent();
+        abort_unless($parent, 404);
+
+        $eggSize = $this->resolvedEggSize($request->input('egg_size'))
+            ?? (string) $parent->egg_size;
+
+        $children = $parent->children()
+            ->where('egg_size', $eggSize)
+            ->orderBy('qr_code')
+            ->get();
+
+        abort_if($children->isEmpty(), 404);
+
+        $zip = new ZipArchive();
+        $path = tempnam(sys_get_temp_dir(), 'qr-trays-');
+        $zipName = $path.'.zip';
+        @unlink($path);
+
+        abort_unless($zip->open($zipName, ZipArchive::CREATE | ZipArchive::OVERWRITE) === true, 500);
+
+        foreach ($children as $child) {
+            $svg = (string) QrCode::format('svg')
+                ->size(640)
+                ->margin(2)
+                ->generate($child->qr_code);
+            $zip->addFromString($child->qr_code.'.svg', $svg);
+        }
+
+        $zip->close();
+
+        return response()->download($zipName, $parent->qr_code.'-'.$eggSize.'-trays.zip')->deleteFileAfterSend(true);
+    }
+
     public function label(QrRecord $record, Request $request)
     {
         $this->ensureStaff();
 
-        $copies = max(1, min(50, $request->integer('copies', 1)));
+        $parent = $record->familyParent();
+        $family = $request->boolean('family') && $parent;
+        $eggSize = $this->resolvedEggSize($request->input('egg_size'))
+            ?? ($record->isChild() ? $record->egg_size : null);
+
+        if ($family) {
+            $children = $parent->children()
+                ->when($eggSize, fn ($query) => $query->where('egg_size', $eggSize))
+                ->orderBy('qr_code')
+                ->get();
+
+            $records = $request->boolean('trays')
+                ? $children
+                : collect([$parent])->merge($children);
+            $copies = 1;
+        } else {
+            $records = collect([$record]);
+            $copies = max(1, min(50, $request->integer('copies', 1)));
+        }
 
         return view('qr.label', [
-            'record' => $record,
+            'record' => $records->first(),
+            'records' => $records,
             'copies' => $copies,
+            'family' => $family,
         ]);
     }
 
@@ -267,7 +439,9 @@ class QrRecordController extends Controller
     private function groupRecords(Collection $records): Collection
     {
         return $records
-            ->groupBy(fn (QrRecord $record) => $record->batch_id.'|'.$record->egg_size)
+            ->groupBy(function (QrRecord $record) {
+                return $record->batch_id.'|'.$record->egg_size;
+            })
             ->map(function (Collection $items) {
                 $first = $items->first();
 

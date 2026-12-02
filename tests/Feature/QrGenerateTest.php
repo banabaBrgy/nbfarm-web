@@ -26,13 +26,17 @@ class QrGenerateTest extends TestCase
             ->assertOk()
             ->assertSee('Batch QR Code', false)
             ->assertSee('Batch Details', false)
-            ->assertSee('One QR per size per batch', false)
+            ->assertSee('QR for Entire Batch', false)
+            ->assertDontSee('View Tray QRs', false)
+            ->assertDontSee('batch-qr-size-tabs', false)
+            ->assertDontSee('Child QR sizes', false)
+            ->assertDontSee('Parent QR', false)
+            ->assertDontSee('id="openTrayQrModal"', false)
             ->assertSee('Eggs', false)
             ->assertSee('B1 – Batch 1', false)
-            ->assertSee('Print copies', false)
             ->assertSee('Trays', false)
             ->assertSee('Extra Large', false)
-            ->assertSee('Download', false)
+            ->assertSee('Download QR', false)
             ->assertSee('Print Label', false)
             ->assertDontSee('Share', false)
             ->assertDontSee('Production Date', false);
@@ -64,13 +68,16 @@ class QrGenerateTest extends TestCase
             ])
             ->assertRedirect();
 
-        $first = QrRecord::query()->firstOrFail();
+        $parent = QrRecord::query()->where('qr_code', 'QR-B1-S')->firstOrFail();
 
-        $this->assertSame(1, QrRecord::query()->count());
-        $this->assertSame(10, (int) $first->tray_count);
-        $this->assertSame(30, (int) $first->eggs_per_tray);
-        $this->assertSame(300, $first->eggCount());
-        $this->assertSame('QRS-B1', $first->qr_code);
+        $this->assertSame(12, QrRecord::query()->count());
+        $this->assertTrue($parent->isParent());
+        $this->assertSame(10, $parent->children()->count());
+        $this->assertSame(10, $parent->sizeTotal('Small'));
+        $this->assertSame(30, (int) $parent->eggs_per_tray);
+        $this->assertSame(30, $parent->children()->reorder('qr_code')->first()->eggCount());
+        $this->assertSame('QRS-B1-T001', $parent->children()->orderBy('qr_code')->value('qr_code'));
+        $this->assertSame((int) $parent->id, (int) $parent->children()->first()->parent_id);
 
         $this->actingAs($staff)
             ->followingRedirects()
@@ -80,11 +87,15 @@ class QrGenerateTest extends TestCase
                 'egg_size' => 'Small',
             ])
             ->assertOk()
-            ->assertSee('QRS-B1', false)
-            ->assertSee('already uses', false)
-            ->assertDontSee('-002', false);
+            ->assertSee('QR-B1-S', false)
+            ->assertSee('already has', false)
+            ->assertSee('QRS-B1-T001', false)
+            ->assertSee('QRS-B1-T010', false)
+            ->assertDontSee('QRS-B1-T011', false)
+            ->assertSee('View Tray QRs', false)
+            ->assertSee('Tray QR Codes', false);
 
-        $this->assertSame(1, QrRecord::query()->count());
+        $this->assertSame(12, QrRecord::query()->count());
 
         $this->actingAs($staff)
             ->post(route('staff.qr.generate'), [
@@ -94,7 +105,46 @@ class QrGenerateTest extends TestCase
             ])
             ->assertRedirect();
 
-        $this->assertSame(['QRS-B1', 'QRM-B1'], QrRecord::query()->orderBy('id')->pluck('qr_code')->all());
+        $this->assertSame(24, QrRecord::query()->count());
+        $this->assertTrue(QrRecord::query()->where('qr_code', 'QR-B1-S')->where('qr_kind', QrRecord::KIND_PARENT)->exists());
+        $this->assertTrue(QrRecord::query()->where('qr_code', 'QR-B1-M')->where('qr_kind', QrRecord::KIND_PARENT)->exists());
+        $this->assertTrue(QrRecord::query()->where('qr_code', 'QRM-B1-T001')->exists());
+
+        $this->actingAs($staff)
+            ->get(route('staff.qr.create', ['batch_id' => 1, 'egg_size' => 'Small']))
+            ->assertOk()
+            ->assertSee('QR for Entire Batch', false)
+            ->assertSee('>QR-B1-S</p>', false)
+            ->assertDontSee('>QR-B1-M</p>', false)
+            ->assertSee('>Small</span>', false);
+
+        $this->actingAs($staff)
+            ->get(route('staff.qr.create', ['batch_id' => 1, 'egg_size' => 'Medium']))
+            ->assertOk()
+            ->assertSee('QR for Entire Batch', false)
+            ->assertSee('>QR-B1-M</p>', false)
+            ->assertDontSee('>QR-B1-S</p>', false)
+            ->assertSee('>Medium</span>', false);
+    }
+
+    public function test_download_all_tray_qrs_zips_the_selected_size(): void
+    {
+        $staff = User::factory()->create(['role' => 'staff']);
+
+        $this->actingAs($staff)
+            ->post(route('staff.qr.generate'), [
+                'batch_id' => 1,
+                'trays' => 3,
+                'egg_size' => 'Small',
+            ])
+            ->assertRedirect();
+
+        $parent = QrRecord::query()->where('qr_code', 'QR-B1-S')->firstOrFail();
+
+        $this->actingAs($staff)
+            ->get(route('staff.qr.trays.download', ['record' => $parent, 'egg_size' => 'Small']))
+            ->assertOk()
+            ->assertHeader('content-disposition', 'attachment; filename='.$parent->qr_code.'-Small-trays.zip');
     }
 
     public function test_download_and_print_label_use_the_generated_code(): void
@@ -113,7 +163,7 @@ class QrGenerateTest extends TestCase
             ->assertOk()
             ->assertSee($record->qr_code, false)
             ->assertSee('1,200 eggs', false)
-            ->assertSee('Small', false)
+            ->assertSee('· Batch', false)
             ->assertSee('40 trays', false);
 
         $copies = $this->actingAs($staff)
@@ -154,21 +204,13 @@ class QrGenerateTest extends TestCase
             'eggs_produced' => 1200,
         ]);
 
-        $this->travel(9)->seconds();
-
         $this->actingAs($staff)
             ->postJson(route('staff.scan.store'), ['qr_code' => $record->qr_code])
             ->assertOk()
-            ->assertJsonPath('success', true)
-            ->assertJsonPath('summary.scans', 1);
+            ->assertJsonPath('success', false)
+            ->assertJsonPath('message', 'All trays for this batch were already scanned.');
 
-        $this->actingAs($staff)
-            ->postJson(route('staff.scan.commit'), ['qr_code' => $record->qr_code])
-            ->assertOk()
-            ->assertJsonPath('saved.scans', 2)
-            ->assertJsonPath('saved.eggs', 2400);
-
-        $this->assertSame(2400, (int) Production::query()->value('small_eggs'));
+        $this->assertSame(1200, (int) Production::query()->value('small_eggs'));
     }
 
     public function test_old_stickers_still_count_on_the_day_they_are_scanned(): void
@@ -294,7 +336,7 @@ class QrGenerateTest extends TestCase
             ])
             ->assertRedirect();
 
-        return QrRecord::query()->latest('id')->firstOrFail();
+        return QrRecord::query()->where('qr_code', 'QR-B1-S')->firstOrFail();
     }
 
     private function trays(): void

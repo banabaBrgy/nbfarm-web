@@ -324,6 +324,10 @@ Route::middleware(['auth', 'role:staff'])->prefix('staff')->name('staff.')->grou
             ->whereNumber('record')
             ->name('qr.download');
 
+        Route::get('/qr/{record}/trays/download', [QrRecordController::class, 'downloadTrays'])
+            ->whereNumber('record')
+            ->name('qr.trays.download');
+
         Route::get('/qr/{record}/label', [QrRecordController::class, 'label'])
             ->whereNumber('record')
             ->name('qr.label');

@@ -24,6 +24,10 @@ class OwnerDispatchScanTest extends TestCase
             ->get(route('owner.dispatch.scan'))
             ->assertOk()
             ->assertSee('Scan for Dispatch')
+            ->assertSee('remaining trays of that size', false)
+            ->assertSee('id="metaSize"', false)
+            ->assertSee('id="metaBatch"', false)
+            ->assertSee('id="metaEggs"', false)
             ->assertSee('Large')
             ->assertSee('Medium')
             ->assertSee('Store A')
@@ -37,6 +41,7 @@ class OwnerDispatchScanTest extends TestCase
 
         $this->assertMatchesRegularExpression('/data-size="Large"[\s\S]*?>3<\/span>\s*trays/', $html);
         $this->assertMatchesRegularExpression('/data-size="Medium"[\s\S]*?>2<\/span>\s*trays/', $html);
+        $this->assertDoesNotMatchRegularExpression('/data-parent-detail[\s\S]{0,200}id="metaSize"/', $html);
     }
 
     public function test_manager_and_staff_cannot_open_owner_dispatch_scan(): void

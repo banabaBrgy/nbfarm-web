@@ -39,9 +39,9 @@
                 @if($totalLabels > 0)
                     {{ number_format($totalGroups) }} size group{{ $totalGroups === 1 ? '' : 's' }}
                     · {{ number_format($totalLabels) }} QR code{{ $totalLabels === 1 ? '' : 's' }}
-                    (one QR per egg size per batch).
+                    (one batch QR per size; one tray QR per tray of that size).
                 @else
-                    Generate one QR per size from Production, then print copies for matching stacks.
+                    Generate a batch QR and tray QRs from Production. Tray QRs are for owner dispatch.
                 @endif
             </p>
         </div>
@@ -114,7 +114,13 @@
                     <header class="qr-batch-group-header">
                         <div>
                             <h2>{{ $group['title'] }}</h2>
-                            <p>{{ $group['records']->count() }} trays / {{ $group['records']->count() }} QR Codes</p>
+                            <p>
+                                @if($group['egg_size'] === 'Parent')
+                                    1 batch QR
+                                @else
+                                    {{ $group['records']->count() }} trays / {{ $group['records']->count() }} QR Codes
+                                @endif
+                            </p>
                         </div>
                         <span class="qr-size qr-size-{{ \Illuminate\Support\Str::slug($group['egg_size']) }}">
                             {{ $group['egg_size'] }}

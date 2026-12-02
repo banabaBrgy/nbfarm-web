@@ -31,19 +31,21 @@ class QrReusableScanTest extends TestCase
                 ->assertRedirect();
         }
 
-        $this->assertSame([
-            'QRS-B1',
-            'QRM-B1',
-            'QRL-B1',
-            'QRXL-B1',
-        ], QrRecord::query()->orderBy('id')->pluck('qr_code')->all());
+        $this->assertSame(4, QrRecord::query()->where('qr_kind', QrRecord::KIND_PARENT)->count());
+        $this->assertTrue(QrRecord::query()->where('qr_code', 'QR-B1-S')->exists());
+        $this->assertTrue(QrRecord::query()->where('qr_code', 'QR-B1-XL')->exists());
+        $this->assertSame(40, QrRecord::query()->where('qr_kind', QrRecord::KIND_CHILD)->count());
+        $this->assertTrue(QrRecord::query()->where('qr_code', 'QRS-B1-T001')->exists());
+        $this->assertTrue(QrRecord::query()->where('qr_code', 'QRXL-B1-T010')->exists());
+        $this->assertFalse(QrRecord::query()->where('qr_code', 'QRXL-B1-T011')->exists());
 
         $this->actingAs($staff)
             ->get(route('staff.qr.print'))
             ->assertOk()
-            ->assertSee('QRS-B1', false)
-            ->assertSee('QRXL-B1', false)
-            ->assertSee('one QR per egg size per batch', false)
+            ->assertSee('QR-B1-S', false)
+            ->assertSee('QRS-B1-T001', false)
+            ->assertSee('QRXL-B1-T010', false)
+            ->assertSee('one batch QR per size', false)
             ->assertDontSee('QRS-B1-001', false);
     }
 

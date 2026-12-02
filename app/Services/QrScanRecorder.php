@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Exceptions\QrScanRejected;
 use App\Models\Production;
+use App\Models\QrFamilySize;
 use App\Models\QrRecord;
 use App\Models\QrScanDraft;
 use App\Models\QrTransaction;
@@ -55,7 +56,7 @@ class QrScanRecorder
                 'number' => $index + 1,
                 'qr_code' => (string) $qr->qr_code,
                 'batch' => (int) $qr->batch_id,
-                'size' => (string) $qr->egg_size,
+                'size' => $qr->scanSizeLabel(),
                 'trays' => (int) $draft->tray_count,
                 'eggs' => (int) $draft->total_eggs,
                 'eggs_per_tray' => max(1, (int) $draft->eggs_per_tray),
@@ -124,6 +125,20 @@ class QrScanRecorder
 
             if (! $draft || ! $draft->qrRecord) {
                 throw new QrScanRejected('That stack is no longer in the review list.');
+            }
+
+            $qr = $draft->qrRecord;
+
+            if ($qr->isChild()) {
+                throw new QrScanRejected('Tray QRs are for owner dispatch only. Scan the batch QR to record harvest.');
+            }
+
+            if ($qr->isParent()) {
+                $left = $qr->sizeTotal();
+
+                if ($trays !== $left) {
+                    throw new QrScanRejected('This batch QR records the whole batch ('.$left.' tray(s)) and cannot be edited.');
+                }
             }
 
             $maxEggs = $draft->maxEggsForTrays($trays);
@@ -261,8 +276,8 @@ class QrScanRecorder
     {
         [$qr, $harvestDate] = $this->locate($qrCode);
 
-        DB::transaction(function () use ($qr, $harvestDate, $user, $debounce) {
-            QrRecord::query()->whereKey($qr->id)->lockForUpdate()->first();
+        [$trays, $eggs] = DB::transaction(function () use ($qr, $harvestDate, $user, $debounce) {
+            $qr = QrRecord::query()->whereKey($qr->id)->lockForUpdate()->first() ?? $qr;
 
             $latest = QrScanDraft::query()
                 ->where('qr_record_id', $qr->id)
@@ -277,33 +292,72 @@ class QrScanRecorder
                 ->lockForUpdate()
                 ->first();
 
-            if (! $qr->isReusable()) {
+            $trays = (int) $qr->tray_count;
+            $eggs = $qr->eggCount();
+
+            if ($qr->isChild()) {
+                throw new QrScanRejected('Tray QRs are for owner dispatch only. Scan the batch QR to record harvest.');
+            } elseif ($qr->isParent()) {
+                if (QrRecord::isBatchParentCode((string) $qr->qr_code)) {
+                    throw new QrScanRejected(
+                        'Scan the size batch QR ('.QrRecord::parentCode((int) $qr->batch_id, 'Small').' for Small), not '.$qr->qr_code.'.'
+                    );
+                }
+
+                if ($latest) {
+                    throw new QrScanRejected('This batch QR is already in the review list.');
+                }
+
+                if ($this->parentHarvestedToday($qr, $production)) {
+                    throw new QrScanRejected('All trays for this batch were already scanned.');
+                }
+
+                $trays = $qr->sizeTotal();
+                $eggs = $trays * max(1, (int) $qr->eggs_per_tray);
+
+                if ($trays < 1) {
+                    throw new QrScanRejected('All trays for this batch were already scanned.');
+                }
+            } elseif ($qr->isReusable()) {
+                $this->assertSizeCodeNotCoveredByParent($qr);
+            } elseif (! $qr->isReusable()) {
                 if ($latest || ($production && $this->existingSavedScan($qr, $production))) {
                     throw new QrScanRejected('QR already scanned.');
                 }
             }
 
-            if ($debounce && $latest && $this->isDebounced($latest)) {
+            if ($debounce && $latest && $this->isDebounced($latest) && ! $qr->isParent() && ! $qr->isChild()) {
                 throw new QrScanRejected('This QR was just scanned. Wait a few seconds before scanning it again.');
             }
 
-            $this->assertSameSize($qr, $harvestDate);
+            if (! ($qr->isParent() && QrRecord::isBatchParentCode((string) $qr->qr_code))) {
+                $this->assertSameSize($qr, $harvestDate, $qr->scanEggSize());
+            }
 
             QrScanDraft::create([
                 'qr_record_id' => $qr->id,
                 'harvest_date' => $harvestDate->toDateString(),
-                'tray_count' => (int) $qr->tray_count,
+                'tray_count' => $trays,
                 'eggs_per_tray' => max(1, (int) $qr->eggs_per_tray),
-                'total_eggs' => $qr->eggCount(),
+                'total_eggs' => $eggs,
                 'scanned_by' => $user->id,
                 'scanned_at' => now(),
             ]);
+
+            return [$trays, $eggs];
         });
 
+        $listing = $this->listingForDate(
+            $qr->appliesOnRecordedDate()
+                ? Carbon::parse($qr->qr_date)->startOfDay()
+                : Carbon::today()
+        );
         $payload = $this->groupPayload($qr);
         $payload['staged'] = true;
-        $payload['trays'] = (int) $qr->tray_count;
-        $payload['eggs'] = $qr->eggCount();
+        $payload['trays'] = $trays;
+        $payload['eggs'] = $eggs;
+        $payload['drafts'] = $listing['drafts'];
+        $payload['summary'] = $listing['summary'];
         $payload['message'] = 'Added to the review list. Double-check below, then Confirm & Save.';
 
         return $payload;
@@ -335,7 +389,15 @@ class QrScanRecorder
             ]);
         }
 
-        if (! $qr->isReusable() && $this->existingSavedScan($qr, $production)) {
+        if ($qr->isChild()) {
+            throw new QrScanRejected('Tray QRs are for owner dispatch only. Scan the batch QR to record harvest.');
+        }
+
+        if ($qr->isReusable()) {
+            $this->assertSizeCodeNotCoveredByParent($qr);
+        }
+
+        if (! $qr->isReusable() && ! $qr->isParent() && $this->existingSavedScan($qr, $production)) {
             throw new QrScanRejected('QR already scanned.');
         }
 
@@ -343,15 +405,62 @@ class QrScanRecorder
             $qr->update(['production_id' => $production->production_id]);
         }
 
-        foreach ($drafts as $draft) {
-            QrTransaction::create([
-                'production_id' => $production->production_id,
-                'qr_record_id' => $qr->id,
-                'total_eggs' => (int) $draft->total_eggs,
-                'status' => 'Scanned',
-                'scanned_by' => $draft->scanned_by ?: $user->id,
-                'scanned_at' => $draft->scanned_at ?: now(),
-            ]);
+        if ($qr->isParent()) {
+            if ($this->parentHarvestedToday($qr, $production)) {
+                throw new QrScanRejected('All trays for this batch were already scanned.');
+            }
+
+            $sizes = $qr->familySizes()->lockForUpdate()->get();
+
+            if ($sizes->isEmpty()) {
+                throw new QrScanRejected('All trays for this batch were already scanned.');
+            }
+
+            $harvestedSizes = [];
+
+            foreach ($sizes as $sizeRow) {
+                $sizeQr = QrRecord::issueSizeCode(
+                    (int) $qr->batch_id,
+                    (string) $sizeRow->egg_size,
+                    (int) $sizeRow->tray_count
+                );
+
+                if ($this->existingSavedScan($sizeQr, $production)) {
+                    continue;
+                }
+
+                QrTransaction::create([
+                    'production_id' => $production->production_id,
+                    'qr_record_id' => $sizeQr->id,
+                    'total_eggs' => (int) $sizeRow->tray_count * max(1, (int) $qr->eggs_per_tray),
+                    'status' => 'Scanned',
+                    'scanned_by' => $drafts->first()?->scanned_by ?: $user->id,
+                    'scanned_at' => $drafts->first()?->scanned_at ?: now(),
+                ]);
+                $harvestedSizes[] = (string) $sizeRow->egg_size;
+            }
+
+            if ($harvestedSizes !== []) {
+                QrFamilySize::query()
+                    ->where('parent_id', $qr->id)
+                    ->whereIn('egg_size', $harvestedSizes)
+                    ->update(['dispatched_trays' => 0]);
+
+                $qr->children()
+                    ->whereIn('egg_size', $harvestedSizes)
+                    ->update(['dispatched_at' => null]);
+            }
+        } else {
+            foreach ($drafts as $draft) {
+                QrTransaction::create([
+                    'production_id' => $production->production_id,
+                    'qr_record_id' => $qr->id,
+                    'total_eggs' => (int) $draft->total_eggs,
+                    'status' => 'Scanned',
+                    'scanned_by' => $draft->scanned_by ?: $user->id,
+                    'scanned_at' => $draft->scanned_at ?: now(),
+                ]);
+            }
         }
 
         QrScanDraft::query()
@@ -425,6 +534,46 @@ class QrScanRecorder
             ->exists();
     }
 
+    private function parentHarvestedToday(QrRecord $parent, ?Production $production): bool
+    {
+        if (! $production) {
+            return false;
+        }
+
+        $sizes = $parent->familySizes()->get();
+
+        if ($sizes->isEmpty()) {
+            return false;
+        }
+
+        foreach ($sizes as $row) {
+            $sizeQr = QrRecord::query()
+                ->where('qr_code', QrRecord::sizeCode((int) $parent->batch_id, (string) $row->egg_size))
+                ->orderBy('id')
+                ->first();
+
+            if (! $sizeQr || ! $this->existingSavedScan($sizeQr, $production)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function assertSizeCodeNotCoveredByParent(QrRecord $qr): void
+    {
+        $parent = QrRecord::query()
+            ->where('qr_code', QrRecord::parentCode((int) ($qr->batch_id ?: 0), (string) $qr->egg_size))
+            ->orderBy('id')
+            ->first();
+
+        if ($parent && $parent->familySizes()->where('egg_size', $qr->egg_size)->exists()) {
+            throw new QrScanRejected(
+                'Use the batch QR ('.$parent->qr_code.') to record harvest, not '.$qr->qr_code.'.'
+            );
+        }
+    }
+
     private function isDebounced(QrScanDraft $latest): bool
     {
         $scannedAt = $latest->scanned_at
@@ -435,14 +584,16 @@ class QrScanRecorder
             && $scannedAt->gte(now()->subSeconds(self::DEBOUNCE_SECONDS));
     }
 
-    private function assertSameSize(QrRecord $qr, Carbon $harvestDate): void
+    private function assertSameSize(QrRecord $qr, Carbon $harvestDate, ?string $incomingSize = null): void
     {
+        $incomingSize = $incomingSize ?: $qr->scanEggSize() ?: (string) $qr->egg_size;
+
         $sizes = QrScanDraft::query()
             ->with('qrRecord')
             ->whereDate('harvest_date', $harvestDate)
             ->lockForUpdate()
             ->get()
-            ->map(fn (QrScanDraft $draft) => $draft->qrRecord?->egg_size)
+            ->map(fn (QrScanDraft $draft) => $draft->qrRecord?->scanEggSize() ?: $draft->qrRecord?->egg_size)
             ->filter()
             ->unique()
             ->values();
@@ -459,9 +610,9 @@ class QrScanRecorder
 
         $current = (string) $sizes->first();
 
-        if ($current !== (string) $qr->egg_size) {
+        if ($incomingSize && $current !== $incomingSize) {
             throw new QrScanRejected(
-                'Scan one size at a time. Confirm & Save the '.$current.' stacks first, then scan '.$qr->egg_size.'.'
+                'Scan one size at a time. Confirm & Save the '.$current.' stacks first, then scan '.$incomingSize.'.'
             );
         }
     }
@@ -495,7 +646,7 @@ class QrScanRecorder
             'harvest_date' => $harvestDate->toDateString(),
             'qr_code' => (string) $qr->qr_code,
             'batch' => (int) $qr->batch_id,
-            'size' => (string) $qr->egg_size,
+            'size' => $qr->scanSizeLabel(),
             'trays' => (int) $qr->tray_count,
             'eggs' => $qr->eggCount(),
             'drafts' => $drafts->values()->map(fn (QrScanDraft $draft, int $index): array => [
@@ -503,7 +654,7 @@ class QrScanRecorder
                 'number' => $index + 1,
                 'qr_code' => (string) $qr->qr_code,
                 'batch' => (int) $qr->batch_id,
-                'size' => (string) $qr->egg_size,
+                'size' => $qr->scanSizeLabel(),
                 'trays' => (int) $draft->tray_count,
                 'eggs' => (int) $draft->total_eggs,
                 'eggs_per_tray' => max(1, (int) $draft->eggs_per_tray),
@@ -572,7 +723,7 @@ class QrScanRecorder
                 return [
                     'qr_code' => (string) $qr->qr_code,
                     'batch' => (int) $qr->batch_id,
-                    'size' => (string) $qr->egg_size,
+                    'size' => $qr->scanSizeLabel(),
                     'scans' => $drafts->count(),
                     'trays' => (int) $drafts->sum('tray_count'),
                     'eggs' => (int) $drafts->sum('total_eggs'),
@@ -596,18 +747,29 @@ class QrScanRecorder
             ];
         }
 
-        $eggs = (int) QrTransaction::query()
-            ->where('production_id', $production->production_id)
-            ->where('qr_record_id', $qr->id)
-            ->sum('total_eggs');
+        $recordIds = [$qr->id];
 
+        if ($qr->isParent()) {
+            $sizeCodes = $qr->familySizes
+                ->map(fn ($row) => QrRecord::sizeCode((int) $qr->batch_id, (string) $row->egg_size))
+                ->all();
+
+            $recordIds = array_merge(
+                $recordIds,
+                QrRecord::query()->whereIn('qr_code', $sizeCodes)->pluck('id')->all()
+            );
+        }
+
+        $query = QrTransaction::query()
+            ->where('production_id', $production->production_id)
+            ->whereIn('qr_record_id', $recordIds);
+
+        $eggs = (int) (clone $query)->sum('total_eggs');
         $perTray = max(1, (int) $qr->eggs_per_tray);
+        $txnCount = (int) (clone $query)->count();
 
         return [
-            'scans' => (int) QrTransaction::query()
-                ->where('production_id', $production->production_id)
-                ->where('qr_record_id', $qr->id)
-                ->count(),
+            'scans' => $qr->isParent() ? ($txnCount > 0 ? 1 : 0) : $txnCount,
             'trays' => intdiv($eggs, $perTray),
             'eggs' => $eggs,
         ];

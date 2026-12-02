@@ -149,18 +149,121 @@ window.NbFarmQr = (function () {
         throw lastError;
     }
 
+    function isSvgFile(file) {
+        return /\.svg$/i.test(file.name || '')
+            || String(file.type || '').toLowerCase().indexOf('svg') !== -1;
+    }
+
+    function loadImageFromUrl(url) {
+        return new Promise((resolve, reject) => {
+            const image = new Image();
+            image.onload = () => resolve(image);
+            image.onerror = () => reject(new Error('Could not read that image'));
+            image.src = url;
+        });
+    }
+
+    async function fileToImage(file) {
+        let blob = file;
+
+        if (isSvgFile(file)) {
+            let svg = await file.text();
+            if (!/\swidth\s*=/i.test(svg)) {
+                svg = svg.replace(/<svg\b/i, '<svg width="640" height="640"');
+            }
+            blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+        }
+
+        const url = URL.createObjectURL(blob);
+
+        try {
+            return await loadImageFromUrl(url);
+        } finally {
+            URL.revokeObjectURL(url);
+        }
+    }
+
+    function drawQrCanvas(image, size) {
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, size, size);
+
+        const sourceWidth = image.naturalWidth || image.width || size;
+        const sourceHeight = image.naturalHeight || image.height || size;
+        const scale = Math.min(size / sourceWidth, size / sourceHeight);
+        const width = Math.max(1, sourceWidth * scale);
+        const height = Math.max(1, sourceHeight * scale);
+
+        context.imageSmoothingEnabled = false;
+        context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
+
+        return canvas;
+    }
+
+    function canvasToPngFile(canvas, name) {
+        return new Promise((resolve, reject) => {
+            canvas.toBlob((blob) => {
+                if (!blob) {
+                    reject(new Error('Could not convert that image'));
+                    return;
+                }
+
+                resolve(new File(
+                    [blob],
+                    String(name || 'qr').replace(/\.[^.]+$/, '') + '.png',
+                    { type: 'image/png' }
+                ));
+            }, 'image/png');
+        });
+    }
+
+    async function detectNativeQr(canvas) {
+        if (typeof window.BarcodeDetector !== 'function') {
+            return null;
+        }
+
+        try {
+            const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+            const codes = await detector.detect(canvas);
+            const value = codes && codes[0] && codes[0].rawValue;
+
+            return value ? String(value) : null;
+        } catch (_error) {
+            return null;
+        }
+    }
+
     async function scanFile(elementId, file) {
         if (!libraryReady()) {
             throw new Error('QR library failed to load');
         }
 
-        const scanner = new Html5Qrcode(elementId);
+        const image = await fileToImage(file);
+        let lastError = new Error('No QR code found');
 
-        try {
-            return await scanner.scanFile(file, false);
-        } finally {
-            await resetScanner(scanner);
+        for (const size of [800, 400, 1200]) {
+            const canvas = drawQrCanvas(image, size);
+            const nativeValue = await detectNativeQr(canvas);
+            if (nativeValue) {
+                return nativeValue;
+            }
+
+            const png = await canvasToPngFile(canvas, file.name);
+            const scanner = new Html5Qrcode(elementId);
+
+            try {
+                return await scanner.scanFile(png, false);
+            } catch (error) {
+                lastError = error;
+            } finally {
+                await resetScanner(scanner);
+            }
         }
+
+        throw lastError;
     }
 
     return {

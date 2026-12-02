@@ -87,18 +87,77 @@ class OwnerDispatchScan
             ]);
         }
 
-        $size = (string) $qr->egg_size;
+        if ($qr->isChild()) {
+            if ($qr->dispatched_at) {
+                throw ValidationException::withMessages([
+                    'qr_code' => 'This tray QR was already dispatched.',
+                ]);
+            }
+
+            $parent = $qr->familyParent();
+            $size = (string) $qr->egg_size;
+            $traysPerScan = max(1, (int) $qr->tray_count);
+            $left = $parent ? $parent->sizeRemaining($size) : $traysPerScan;
+
+            if ($left < 1) {
+                throw ValidationException::withMessages([
+                    'qr_code' => 'All '.$size.' trays for this batch were already dispatched.',
+                ]);
+            }
+
+            if ($traysPerScan > $left) {
+                throw ValidationException::withMessages([
+                    'qr_code' => 'Only '.$left.' '.$size.' tray(s) left. Scan a tray QR or the batch QR.',
+                ]);
+            }
+        } elseif ($qr->isParent()) {
+            if (QrRecord::isBatchParentCode((string) $qr->qr_code)) {
+                throw ValidationException::withMessages([
+                    'qr_code' => 'Scan the size batch QR ('.QrRecord::parentCode((int) $qr->batch_id, 'Small').' for Small), not '.$qr->qr_code.'.',
+                ]);
+            }
+
+            $size = (string) ($qr->egg_size ?: $qr->scanEggSize());
+            $traysPerScan = $qr->sizeRemaining($size);
+
+            if ($traysPerScan < 1) {
+                throw ValidationException::withMessages([
+                    'qr_code' => 'All '.$size.' trays for this batch were already dispatched.',
+                ]);
+            }
+        } else {
+            $size = (string) $qr->egg_size;
+            $traysPerScan = max(1, (int) ($qr->tray_count ?: 1));
+            $familyParent = QrRecord::query()
+                ->where('qr_code', QrRecord::parentCode((int) ($qr->batch_id ?: 0), $size))
+                ->orderBy('id')
+                ->first();
+
+            if ($familyParent && $familyParent->familySizes()->where('egg_size', $size)->exists()) {
+                throw ValidationException::withMessages([
+                    'qr_code' => 'Use the batch QR ('.$familyParent->qr_code.') or a tray QR for this batch, not '.$qr->qr_code.'.',
+                ]);
+            }
+        }
+
         if (! array_key_exists($size, Production::EGG_SIZE_COLUMNS)) {
             throw ValidationException::withMessages([
                 'qr_code' => 'This QR size cannot be used for dispatch.',
             ]);
         }
 
+        $kind = $qr->isParent() ? 'parent' : ($qr->isChild() ? 'child' : 'size');
+        $eggs = $traysPerScan * max(1, (int) $qr->eggs_per_tray);
+
         return [
             'qr_code' => (string) $qr->qr_code,
             'size' => $size,
             'batch_id' => $qr->batch_id !== null ? (int) $qr->batch_id : null,
-            'trays_per_scan' => max(1, (int) ($qr->tray_count ?: 1)),
+            'trays_per_scan' => $traysPerScan,
+            'eggs' => $eggs,
+            'kind' => $kind,
+            'details' => $kind === 'child' ? 'count' : 'full',
+            'locked' => $kind === 'parent' || $kind === 'child',
         ];
     }
 
@@ -124,9 +183,46 @@ class OwnerDispatchScan
 
         $resolved = $this->resolve($qrCode);
         $size = $resolved['size'];
+        $kind = $resolved['kind'] ?? 'size';
 
-        return DB::transaction(function () use ($dispatchId, $size, $trays) {
+        if ($kind === 'child' && $trays !== (int) $resolved['trays_per_scan']) {
+            throw ValidationException::withMessages([
+                'trays' => 'This tray QR is '.$resolved['trays_per_scan'].' tray(s) and cannot be edited.',
+            ]);
+        }
+
+        if ($kind === 'parent') {
+            $batchTrays = (int) $resolved['trays_per_scan'];
+
+            if ($trays !== $batchTrays) {
+                throw ValidationException::withMessages([
+                    'trays' => 'This batch QR is for the remaining trays ('.$batchTrays.' tray(s)) and cannot be edited. Scan tray QRs to dispatch fewer trays.',
+                ]);
+            }
+        }
+
+        return DB::transaction(function () use ($dispatchId, $size, $trays, $resolved, $kind) {
             Production::lockStockWindow();
+
+            if ($kind === 'parent' || $kind === 'child') {
+                $scanned = QrRecord::query()
+                    ->where('qr_code', $resolved['qr_code'])
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->first();
+                $parent = $scanned?->isParent() ? $scanned : $scanned?->familyParent();
+                $familySize = $parent?->familySizes()
+                    ->where('egg_size', $size)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (! $familySize || $familySize->remaining() < $trays) {
+                    $left = $familySize?->remaining() ?? 0;
+                    throw ValidationException::withMessages([
+                        'trays' => 'Only '.$left.' '.$size.' tray(s) left on this batch.',
+                    ]);
+                }
+            }
 
             /** @var Dispatch $dispatch */
             $dispatch = Dispatch::query()
@@ -155,7 +251,9 @@ class OwnerDispatchScan
             $remaining = (int) $sizeItems->sum(fn (DispatchItem $item): int => $item->remainingQuantity());
             if ($trays > $remaining) {
                 throw ValidationException::withMessages([
-                    'trays' => "Only {$remaining} more {$size} tray(s) needed for this order.",
+                    'trays' => $kind === 'parent'
+                        ? "This batch QR is for the remaining trays ({$trays} {$size} trays). This order only needs {$remaining}. Scan a tray QR for fewer trays."
+                        : "Only {$remaining} more {$size} tray(s) needed for this order.",
                 ]);
             }
 
@@ -197,6 +295,7 @@ class OwnerDispatchScan
             }
 
             $dispatch->syncSale();
+            $this->markDispatched($resolved['qr_code'], $size, $trays);
 
             return [
                 'dispatch_id' => $dispatch->id,
@@ -211,6 +310,61 @@ class OwnerDispatchScan
                     : "Added {$trays} {$size} tray(s) to {$dispatch->recipient}.",
             ];
         });
+    }
+
+    private function markDispatched(string $qrCode, string $size, int $trays): void
+    {
+        $qr = QrRecord::query()
+            ->where('qr_code', $qrCode)
+            ->lockForUpdate()
+            ->orderBy('id')
+            ->first();
+
+        if (! $qr) {
+            return;
+        }
+
+        $parent = $qr->isParent() ? $qr : $qr->familyParent();
+
+        if ($qr->isChild()) {
+            if ($qr->dispatched_at) {
+                throw ValidationException::withMessages([
+                    'qr_code' => 'This tray QR was already dispatched.',
+                ]);
+            }
+
+            $qr->update(['dispatched_at' => now()]);
+        }
+
+        if (! $parent) {
+            return;
+        }
+
+        $familySize = $parent->familySizes()
+            ->where('egg_size', $size)
+            ->lockForUpdate()
+            ->first();
+
+        if (! $familySize) {
+            return;
+        }
+
+        $next = min((int) $familySize->tray_count, (int) $familySize->dispatched_trays + $trays);
+
+        if ($next > (int) $familySize->tray_count) {
+            throw ValidationException::withMessages([
+                'trays' => 'Only '.$familySize->remaining().' '.$size.' tray(s) left on this parent.',
+            ]);
+        }
+
+        $familySize->update(['dispatched_trays' => $next]);
+
+        if ($qr->isParent() || $next >= (int) $familySize->tray_count) {
+            $parent->children()
+                ->where('egg_size', $size)
+                ->whereNull('dispatched_at')
+                ->update(['dispatched_at' => now()]);
+        }
     }
 
     private function orderLabel(Dispatch $dispatch): string

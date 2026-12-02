@@ -496,9 +496,21 @@
 }
 
 .dispatch-scan-form input:disabled,
-.dispatch-scan-form select:disabled {
+.dispatch-scan-form select:disabled,
+.dispatch-scan-form input.is-locked {
   opacity: 0.7;
   cursor: not-allowed;
+  background: #eef2f0;
+}
+
+.dispatch-scan-lock-note {
+  display: block;
+  margin-top: 6px;
+  color: #216e4b;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0;
+  text-transform: none;
 }
 
 .dispatch-scan-message {
