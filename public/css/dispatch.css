@@ -122,6 +122,21 @@
     margin-bottom: 24px;
 }
 
+.dispatch-page .sticky-page-cluster--cards {
+    position: sticky;
+    top: var(--app-header-height, 64px);
+    z-index: 80;
+    isolation: isolate;
+    background: var(--nb-day-bg, var(--ui-bg, #f3f8f5));
+    margin: -14px -12px 12px;
+    padding: 18px 12px;
+    box-shadow: 0 12px 18px -8px rgba(26, 73, 48, 0.2);
+}
+
+.dispatch-page .sticky-page-cluster--cards > .dispatch-stats {
+    margin-bottom: 0;
+}
+
 .dsp-stat {
     background: #fff;
     border: 1px solid #e6ece8;

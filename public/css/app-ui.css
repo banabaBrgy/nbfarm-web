@@ -1000,3 +1000,30 @@ button.stat-icon:hover {
 .nb-farm-toast.is-error { color: #a13a2c; }
 .nb-farm-toast.is-warning { color: #9a6700; }
 .nb-farm-toast.is-success { color: #216e4b; }
+
+/* Keep dashboard tools and dispatch summary cards on screen while scrolling. */
+.sticky-page-cluster {
+    position: sticky;
+    top: var(--app-header-height, 64px);
+    z-index: 80;
+    isolation: isolate;
+    background: var(--nb-day-bg, var(--ui-bg, #f3f8f5));
+    margin: -14px -12px 12px;
+    padding: 18px 12px;
+    box-shadow: 0 12px 18px -8px rgba(26, 73, 48, 0.2);
+}
+
+.sticky-page-cluster > .dashboard-header,
+.sticky-page-cluster > .page-header {
+    margin-bottom: 0;
+}
+
+.sticky-page-cluster > .alert,
+.sticky-page-cluster > .alert.alert-persistent {
+    margin-top: 12px;
+    margin-bottom: 0;
+}
+
+.sticky-page-cluster > .dispatch-stats {
+    margin-bottom: 0;
+}

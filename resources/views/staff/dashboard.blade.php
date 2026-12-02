@@ -24,20 +24,22 @@
         $activeBatchesSubtitle = $activeBatchesSubtitle ?? 'Currently producing';
     @endphp
 
-    <div class="dashboard-header">
-        <div>
-            <h2>Staff Dashboard</h2>
-            <p>{{ $overviewSubtitle }}</p>
-        </div>
-        <div class="dashboard-header-tools">
-            <div class="dashboard-header-tools__main">
-                @include('dashboard.date-filter')
-                <x-weather-widget />
+    <div class="sticky-page-cluster">
+        <div class="dashboard-header">
+            <div>
+                <h2>Staff Dashboard</h2>
+                <p>{{ $overviewSubtitle }}</p>
+            </div>
+            <div class="dashboard-header-tools">
+                <div class="dashboard-header-tools__main">
+                    @include('dashboard.date-filter')
+                    <x-weather-widget />
+                </div>
             </div>
         </div>
-    </div>
 
-    @include('dashboard.low-stock-alert')
+        @include('dashboard.low-stock-alert')
+    </div>
 
     @include('dashboard.role-todo')
 

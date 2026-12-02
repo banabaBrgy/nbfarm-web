@@ -57,36 +57,38 @@
         </div>
     </div>
 
-    <div class="dispatch-stats">
-        <div class="dsp-stat dsp-stat-total">
-            <div class="dsp-stat-icon"><i class="fas fa-truck"></i></div>
-            <div>
-                <div class="dsp-stat-label">Total</div>
-                <div class="dsp-stat-value">{{ number_format($dispatchStats['total'] ?? 0) }}</div>
+    <div class="sticky-page-cluster sticky-page-cluster--cards">
+        <div class="dispatch-stats">
+            <div class="dsp-stat dsp-stat-total">
+                <div class="dsp-stat-icon"><i class="fas fa-truck"></i></div>
+                <div>
+                    <div class="dsp-stat-label">Total</div>
+                    <div class="dsp-stat-value">{{ number_format($dispatchStats['total'] ?? 0) }}</div>
+                </div>
             </div>
-        </div>
 
-        <div class="dsp-stat dsp-stat-pending">
-            <div class="dsp-stat-icon"><i class="fas fa-clock"></i></div>
-            <div>
-                <div class="dsp-stat-label">Pending</div>
-                <div class="dsp-stat-value">{{ number_format($dispatchStats['pending'] ?? 0) }}</div>
+            <div class="dsp-stat dsp-stat-pending">
+                <div class="dsp-stat-icon"><i class="fas fa-clock"></i></div>
+                <div>
+                    <div class="dsp-stat-label">Pending</div>
+                    <div class="dsp-stat-value">{{ number_format($dispatchStats['pending'] ?? 0) }}</div>
+                </div>
             </div>
-        </div>
 
-        <div class="dsp-stat dsp-stat-transit">
-            <div class="dsp-stat-icon"><i class="fas fa-shipping-fast"></i></div>
-            <div>
-                <div class="dsp-stat-label">On Transit</div>
-                <div class="dsp-stat-value">{{ number_format($dispatchStats['transit'] ?? 0) }}</div>
+            <div class="dsp-stat dsp-stat-transit">
+                <div class="dsp-stat-icon"><i class="fas fa-shipping-fast"></i></div>
+                <div>
+                    <div class="dsp-stat-label">On Transit</div>
+                    <div class="dsp-stat-value">{{ number_format($dispatchStats['transit'] ?? 0) }}</div>
+                </div>
             </div>
-        </div>
 
-        <div class="dsp-stat dsp-stat-delivered">
-            <div class="dsp-stat-icon"><i class="fas fa-check-circle"></i></div>
-            <div>
-                <div class="dsp-stat-label">Delivered</div>
-                <div class="dsp-stat-value">{{ number_format($dispatchStats['delivered'] ?? 0) }}</div>
+            <div class="dsp-stat dsp-stat-delivered">
+                <div class="dsp-stat-icon"><i class="fas fa-check-circle"></i></div>
+                <div>
+                    <div class="dsp-stat-label">Delivered</div>
+                    <div class="dsp-stat-value">{{ number_format($dispatchStats['delivered'] ?? 0) }}</div>
+                </div>
             </div>
         </div>
     </div>
