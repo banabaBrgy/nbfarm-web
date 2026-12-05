@@ -33,17 +33,27 @@
         </select>
     </label>
 
-    @if($range === 'custom')
+    <div class="sales-history-custom-fields{{ $range === 'custom' ? ' is-open' : '' }}">
         <label class="sales-history-field">
             <span>From</span>
-            <input type="date" name="from" value="{{ $filters['from'] }}" aria-label="Start date">
+            <input
+                type="date"
+                name="from"
+                value="{{ $filters['from'] }}"
+                aria-label="Start date"
+                @disabled($range !== 'custom')>
         </label>
         <label class="sales-history-field">
             <span>To</span>
-            <input type="date" name="to" value="{{ $filters['to'] }}" aria-label="End date">
+            <input
+                type="date"
+                name="to"
+                value="{{ $filters['to'] }}"
+                aria-label="End date"
+                @disabled($range !== 'custom')>
         </label>
-        <button type="submit" class="sales-history-apply">Apply</button>
-    @endif
+        <button type="submit" class="sales-history-apply" @disabled($range !== 'custom')>Apply</button>
+    </div>
 </form>
 
 <div class="sales-history-card">
@@ -97,8 +107,8 @@
         </table>
     </div>
 
-    @if($sales->total() > 0)
-        <div class="sales-history-pagination">
+    <div class="sales-history-pagination">
+        @if($sales->total() > 0)
             <div>Showing {{ $sales->firstItem() }}–{{ $sales->lastItem() }} of {{ $sales->total() }}</div>
             <div class="sales-history-pages">
                 @if($sales->onFirstPage())
@@ -113,6 +123,8 @@
                     <span class="sales-page-btn disabled">Next</span>
                 @endif
             </div>
-        </div>
-    @endif
+        @else
+            <div aria-hidden="true">&nbsp;</div>
+        @endif
+    </div>
 </div>

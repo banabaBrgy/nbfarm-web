@@ -149,6 +149,25 @@ class SalesHistoryTest extends TestCase
         $this->assertStringContainsString('modal=1', $html);
         $this->assertStringContainsString('range', $html);
         $this->assertStringContainsString('status', $html);
+        $this->assertStringContainsString('name="from"', $html);
+        $this->assertStringContainsString('name="to"', $html);
+        $this->assertStringContainsString('sales-history-custom-fields', $html);
+        $this->assertStringContainsString('sales-history-pagination', $html);
+    }
+
+    public function test_modal_keeps_custom_date_fields_when_the_range_is_not_custom(): void
+    {
+        $owner = User::factory()->create(['role' => 'owner']);
+        $this->seedSales();
+
+        $this->actingAs($owner)
+            ->get(route('owner.sales.history', ['modal' => 1, 'range' => 'week']))
+            ->assertOk()
+            ->assertSee('sales-history-custom-fields', false)
+            ->assertDontSee('sales-history-custom-fields is-open', false)
+            ->assertSee('name="from"', false)
+            ->assertSee('name="to"', false)
+            ->assertSee('disabled', false);
     }
 
     public function test_modal_pagination_keeps_the_fragment_query(): void

@@ -92,6 +92,24 @@
     background: #1e5318;
 }
 
+.sales-history-apply:disabled {
+    background: #9ca3af;
+    cursor: not-allowed;
+}
+
+.sales-history-custom-fields {
+    display: none;
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: flex-end;
+    gap: 12px;
+}
+
+.sales-history-custom-fields.is-open {
+    display: flex;
+}
+
 .sales-history-card {
     background: #fff;
     border: 1px solid #e6ece8;

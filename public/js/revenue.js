@@ -125,7 +125,10 @@
       historyAbort = controller;
 
       content.setAttribute('aria-busy', 'true');
-      content.innerHTML = '<div class="revenue-history-loading" role="status">Loading revenue history...</div>';
+      content.classList.add('is-loading');
+      if (!content.querySelector('.sales-history-card')) {
+        content.innerHTML = '<div class="revenue-history-loading" role="status">Loading revenue history...</div>';
+      }
 
       try {
         const response = await fetch(url, {
@@ -150,6 +153,7 @@
         }
 
         content.innerHTML = html;
+        content.classList.remove('is-loading');
         content.removeAttribute('aria-busy');
       } catch (error) {
         if (error.name === 'AbortError' || requestId !== historyRequestId) {
@@ -162,6 +166,7 @@
             Unable to load revenue history. Please close the modal and try again.
           </div>
         `;
+        content.classList.remove('is-loading');
         content.removeAttribute('aria-busy');
       }
     }
