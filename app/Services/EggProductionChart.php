@@ -214,8 +214,6 @@ class EggProductionChart
                 fn (array $dataset) => ! $dataset['forecast']
             ));
             $notice = 'No forecast could be made for these dates. The chart shows actual production only.';
-        } elseif ($includeForecast && $hasForecast) {
-            $notice = 'ARIMA(2,1,1) seven-day-ahead: each week is predicted only from harvests before that week.';
         }
 
         if (! $hasActual) {

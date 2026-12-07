@@ -346,7 +346,7 @@ class EggProductionChartViewTest extends TestCase
 
         $this->assertNotNull($forecast);
         $this->assertSame([6800, 9000, 6800], $forecast['data']);
-        $this->assertStringContainsString('seven-day-ahead', (string) $chart['notice']);
+        $this->assertNull($chart['notice']);
     }
 
     public function test_comparison_sends_history_through_today_not_the_range_end(): void
